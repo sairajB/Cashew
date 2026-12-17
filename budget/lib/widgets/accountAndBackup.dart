@@ -580,106 +580,29 @@ class GoogleAccountLoginButtonState extends State<GoogleAccountLoginButton> {
     }
   }
 
-  void loginWithSync({VoidCallback? onNext}) {
-    signInAndSync(
-      widget.navigationSidebarButton
-          ? navigatorKey.currentContext ?? context
-          : context,
-      next: () {
-        setState(() {});
-        openPage(onNext: onNext);
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
+    // Sync now uses a GitHub repo (see Sync setup on the Backup page), so
+    // this button just opens that page; there is no Google login.
+    IconData icon = appStateSettings["outlinedIcons"]
+        ? Icons.cloud_sync_outlined
+        : Icons.cloud_sync_rounded;
+    String label = widget.forceButtonName ?? "Sync";
     if (widget.navigationSidebarButton == true) {
-      return AnimatedSwitcher(
-        duration: Duration(milliseconds: 600),
-        child: googleUser == null
-            ? getPlatform() == PlatformOS.isIOS
-                ? NavigationSidebarButton(
-                    key: ValueKey("login"),
-                    label: "backup".tr(),
-                    icon: MoreIcons.google_drive,
-                    iconScale: 0.87,
-                    onTap: loginWithSync,
-                    isSelected: false,
-                  )
-                : NavigationSidebarButton(
-                    key: ValueKey("login"),
-                    label: "login".tr(),
-                    icon: MoreIcons.google,
-                    onTap: loginWithSync,
-                    isSelected: false,
-                  )
-            : getPlatform() == PlatformOS.isIOS
-                ? NavigationSidebarButton(
-                    key: ValueKey("user"),
-                    label: "backup".tr(),
-                    icon: MoreIcons.google_drive,
-                    iconScale: 0.87,
-                    onTap: openPage,
-                    isSelected: widget.isButtonSelected,
-                  )
-                : NavigationSidebarButton(
-                    key: ValueKey("user"),
-                    label: googleUser!.displayName ?? "",
-                    icon: widget.forceButtonName == null
-                        ? appStateSettings["outlinedIcons"]
-                            ? Icons.person_outlined
-                            : Icons.person_rounded
-                        : MoreIcons.google_drive,
-                    iconScale: widget.forceButtonName == null ? 1 : 0.87,
-                    onTap: openPage,
-                    isSelected: widget.isButtonSelected,
-                  ),
+      return NavigationSidebarButton(
+        key: ValueKey("sync"),
+        label: label,
+        icon: icon,
+        onTap: openPage,
+        isSelected: widget.isButtonSelected,
       );
     }
-    return googleUser == null
-        ? getPlatform() == PlatformOS.isIOS
-            ? SettingsContainerOpenPage(
-                openPage: AccountsPage(),
-                isOutlined: widget.isOutlinedButton,
-                onTap: (openContainer) {
-                  loginWithSync(onNext: openContainer);
-                },
-                title: widget.forceButtonName ?? "backup".tr(),
-                icon: MoreIcons.google_drive,
-                iconScale: 0.87,
-              )
-            : SettingsContainerOpenPage(
-                openPage: AccountsPage(),
-                isOutlined: widget.isOutlinedButton,
-                onTap: (openContainer) {
-                  loginWithSync(onNext: openContainer);
-                },
-                title: widget.forceButtonName ?? "login".tr(),
-                icon: widget.forceButtonName == null
-                    ? MoreIcons.google
-                    : MoreIcons.google_drive,
-                iconScale: widget.forceButtonName == null ? 1 : 0.87,
-              )
-        : getPlatform() == PlatformOS.isIOS
-            ? SettingsContainerOpenPage(
-                openPage: AccountsPage(),
-                title: widget.forceButtonName ?? "backup".tr(),
-                icon: MoreIcons.google_drive,
-                isOutlined: widget.isOutlinedButton,
-                iconScale: 0.87,
-              )
-            : SettingsContainerOpenPage(
-                openPage: AccountsPage(),
-                title: widget.forceButtonName ?? googleUser!.displayName ?? "",
-                icon: widget.forceButtonName == null
-                    ? appStateSettings["outlinedIcons"]
-                        ? Icons.person_outlined
-                        : Icons.person_rounded
-                    : MoreIcons.google_drive,
-                iconScale: widget.forceButtonName == null ? 1 : 0.87,
-                isOutlined: widget.isOutlinedButton,
-              );
+    return SettingsContainerOpenPage(
+      openPage: AccountsPage(),
+      isOutlined: widget.isOutlinedButton,
+      title: label,
+      icon: icon,
+    );
   }
 }
 
@@ -1456,7 +1379,7 @@ bool openBackupReminderPopupCheck(BuildContext context) {
       onSubmitLabel: "backup".tr().capitalizeFirst,
       onSubmit: () async {
         popRoute(context);
-        await signInAndSync(context, next: () {});
+        pushRoute(context, AccountsPage());
       },
       onCancelLabel: "never".tr().capitalizeFirst,
       onCancel: () async {
