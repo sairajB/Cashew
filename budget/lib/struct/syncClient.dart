@@ -20,6 +20,8 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:googleapis/drive/v3.dart' as drive;
+import 'package:budget/struct/cloudSync.dart';
+import 'package:budget/struct/githubStore.dart';
 import 'dart:io';
 
 bool isSyncBackupFile(String? backupFileName) {
@@ -77,8 +79,7 @@ Debouncer backupDebounce = Debouncer(milliseconds: 5000);
 Future<bool> createSyncBackup(
     {bool changeMadeSync = false,
     bool changeMadeSyncWaitForDebounce = true}) async {
-  if (appStateSettings["hasSignedIn"] == false) return false;
-  if (errorSigningInDuringCloud == true) return false;
+  if (!isCloudConnected()) return false;
   if (appStateSettings["backupSync"] == false) return false;
   if (changeMadeSync == true && appStateSettings["syncEveryChange"] == false)
     return false;
@@ -107,44 +108,7 @@ Future<bool> createSyncBackup(
     });
   }
 
-  bool hasSignedIn = false;
-  if (googleUser == null) {
-    hasSignedIn = await signInGoogle(
-      gMailPermissions: false,
-      waitForCompletion: false,
-      silentSignIn: true,
-    );
-  } else {
-    hasSignedIn = true;
-  }
-  if (hasSignedIn == false) {
-    if (changeMadeSync)
-      loadingIndeterminateKey.currentState?.setVisibility(false);
-    return false;
-  }
-
-  final authHeaders = await googleUser!.authHeaders;
-  final authenticateClient = GoogleAuthClient(authHeaders);
-  drive.DriveApi driveApi = drive.DriveApi(authenticateClient);
-  if (driveApi == null) {
-    if (changeMadeSync)
-      loadingIndeterminateKey.currentState?.setVisibility(false);
-    throw "Failed to login to Google Drive";
-  }
-
-  drive.FileList fileList = await driveApi.files.list(
-      spaces: 'appDataFolder', $fields: 'files(id, name, modifiedTime, size)');
-  List<drive.File>? files = fileList.files;
-
-  for (drive.File file in files ?? []) {
-    if (isCurrentDeviceSyncBackupFile(file.name)) {
-      try {
-        await deleteBackup(driveApi, file.id ?? "");
-      } catch (e) {
-        print(e.toString());
-      }
-    }
-  }
+  // This device's sync file always has the same path, so uploading replaces it
   await createBackup(null,
       silentBackup: true, deleteOldBackups: true, clientIDForSync: clientID);
   if (changeMadeSync)
@@ -218,47 +182,18 @@ Future<bool> _syncData(BuildContext context) async {
   // It works on release though.
 
   if (appStateSettings["backupSync"] == false) return false;
-  if (appStateSettings["hasSignedIn"] == false) return false;
-  if (errorSigningInDuringCloud == true) return false;
-
-  // We only want to prevent this if silent sign in, otherwise we can show the user the google login popup every time on web?
-  // Prevent sign-in on web - background sign-in cannot access Google Drive etc.
-  if (kIsWeb &&
-      !entireAppLoaded &&
-      appStateSettings["webForceLoginPopupOnLaunch"] != true) return false;
+  GitHubStore? store = getCloudStore();
+  if (store == null) return false;
 
   canSyncData = false;
 
-  bool hasSignedIn = false;
-  if (googleUser == null) {
-    hasSignedIn = await signInGoogle(
-      gMailPermissions: false,
-      waitForCompletion: false,
-      silentSignIn: true,
-    );
-  } else {
-    hasSignedIn = true;
-  }
-  if (hasSignedIn == false) {
+  List<drive.File> files;
+  try {
+    await createSyncBackup();
+    files = await store.list();
+  } catch (e) {
     canSyncData = true;
-    return false;
-  }
-
-  final authHeaders = await googleUser!.authHeaders;
-  final authenticateClient = GoogleAuthClient(authHeaders);
-  drive.DriveApi driveApi = drive.DriveApi(authenticateClient);
-  if (driveApi == null) {
-    throw "Failed to login to Google Drive";
-  }
-
-  await createSyncBackup();
-
-  drive.FileList fileList = await driveApi.files.list(
-      spaces: 'appDataFolder', $fields: 'files(id, name, modifiedTime, size)');
-  List<drive.File>? files = fileList.files;
-
-  if (files == null) {
-    throw "No backups found.";
+    rethrow;
   }
 
   List<drive.File> filesToDownloadSyncChanges = [];
@@ -310,11 +245,13 @@ Future<bool> _syncData(BuildContext context) async {
     print("SYNCING WITH " + (file.name ?? ""));
     filesSyncing.add(file);
 
-    List<int> dataStore = [];
-    dynamic response = await driveApi.files
-        .get(fileId, downloadOptions: drive.DownloadOptions.fullMedia);
-    await for (var data in response.stream) {
-      dataStore.insertAll(dataStore.length, data);
+    List<int> dataStore;
+    try {
+      dataStore = await store.download(fileId);
+    } catch (e) {
+      canSyncData = true;
+      loadingIndeterminateKey.currentState?.setVisibility(false);
+      rethrow;
     }
 
     FinanceDatabase databaseSync;

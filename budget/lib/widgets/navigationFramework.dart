@@ -1,3 +1,5 @@
+import 'package:budget/struct/cloudSync.dart';
+import 'package:budget/struct/githubStore.dart';
 import 'package:animations/animations.dart';
 import 'package:budget/colors.dart';
 import 'package:budget/database/initializeDefaultDatabase.dart';
@@ -329,7 +331,13 @@ Future<bool> runAllCloudFunctions(BuildContext context,
     loadingIndeterminateKey.currentState?.setVisibility(false);
     runningCloudFunctions = false;
     canSyncData = true;
-    if (e is DetailedApiRequestError &&
+    if (e is GitHubStoreException) {
+      openSnackbar(SnackbarMessage(
+          title: describeCloudError(e),
+          icon: appStateSettings["outlinedIcons"]
+              ? Icons.sync_problem_outlined
+              : Icons.sync_problem_rounded));
+    } else if (e is DetailedApiRequestError &&
             e.status == 401 &&
             forceSignIn == true ||
         e is PlatformException) {
@@ -463,7 +471,7 @@ class PageNavigationFrameworkState extends State<PageNavigationFramework> {
         // If we remove this, it will ask the user to login though - but it can be annoying
         // Users can visually see the last time of sync, especially on web where sign-in is not automatic,
         // so it shouldn't be an issue
-        if (runningCloudFunctions == false && googleUser != null) {
+        if (runningCloudFunctions == false && isCloudConnected()) {
           createSyncBackup(changeMadeSync: true);
         }
       });
