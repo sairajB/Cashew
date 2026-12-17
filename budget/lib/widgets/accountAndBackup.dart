@@ -11,6 +11,8 @@ import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/struct/shareBudget.dart';
 import 'package:budget/struct/syncClient.dart';
+import 'package:budget/struct/cloudSync.dart';
+import 'package:budget/struct/githubStore.dart';
 import 'package:budget/widgets/animatedExpanded.dart';
 import 'package:budget/widgets/button.dart';
 import 'package:budget/widgets/exportCSV.dart';
@@ -244,64 +246,30 @@ Future<bool> refreshGoogleSignIn() async {
 
 Future<bool> signInAndSync(BuildContext context,
     {required dynamic Function() next}) async {
-  dynamic result = true;
-  if (getPlatform() == PlatformOS.isIOS &&
-      appStateSettings["hasSignedIn"] != true) {
-    result = await openPopup(
-      null,
-      icon: appStateSettings["outlinedIcons"]
-          ? Icons.badge_outlined
-          : Icons.badge_rounded,
-      title: "backups".tr(),
-      description: "google-drive-backup-disclaimer".tr(),
-      onSubmitLabel: "continue".tr(),
-      onSubmit: () {
-        popRoute(null, true);
-      },
-      onCancel: () {
-        popRoute(null);
-      },
-      onCancelLabel: "cancel".tr(),
-    );
-  }
-
-  if (result != true) return false;
+  // Sync and backups use the GitHub repo set up in Sync setup.
+  if (!isCloudConnected()) return false;
   loadingIndeterminateKey.currentState?.setVisibility(true);
   try {
-    await signInGoogle(
-      context: context,
-      waitForCompletion: false,
-      next: next,
-    );
-    if (appStateSettings["username"] == "" && googleUser != null) {
-      await updateSettings("username", googleUser?.displayName ?? "",
-          pagesNeedingRefresh: [0], updateGlobalState: false);
-    }
-    if (googleUser != null) {
-      loadingIndeterminateKey.currentState?.setVisibility(true);
-      await syncData(context);
-      loadingIndeterminateKey.currentState?.setVisibility(true);
-      await syncPendingQueueOnServer();
-      loadingIndeterminateKey.currentState?.setVisibility(true);
-      await getCloudBudgets();
-      loadingIndeterminateKey.currentState?.setVisibility(true);
-      await createBackupInBackground(context);
-    } else {
-      throw ("cannot sync data - user not logged in");
-    }
+    next();
+    await syncData(context);
+    loadingIndeterminateKey.currentState?.setVisibility(true);
+    await createBackupInBackground(context);
     loadingIndeterminateKey.currentState?.setVisibility(false);
     return true;
   } catch (e) {
-    print("Error syncing data after login!");
-    print(e.toString());
+    print("Error syncing data after connecting: " + e.toString());
     loadingIndeterminateKey.currentState?.setVisibility(false);
+    openSnackbar(SnackbarMessage(
+        title: describeCloudError(e),
+        icon: appStateSettings["outlinedIcons"]
+            ? Icons.sync_problem_outlined
+            : Icons.sync_problem_rounded));
     return false;
   }
 }
 
 Future<void> createBackupInBackground(context) async {
-  if (appStateSettings["hasSignedIn"] == false) return;
-  if (errorSigningInDuringCloud == true) return;
+  if (!isCloudConnected()) return;
   if (kIsWeb && !entireAppLoaded) return;
   // print(entireAppLoaded);
   print("Last backup: " + appStateSettings["lastBackup"]);
@@ -317,20 +285,6 @@ Future<void> createBackupInBackground(context) async {
     if (DateTime.now().millisecondsSinceEpoch >=
         nextPlannedBackup.millisecondsSinceEpoch) {
       print("auto backing up");
-
-      bool hasSignedIn = false;
-      if (googleUser == null) {
-        hasSignedIn = await signInGoogle(
-            context: context,
-            gMailPermissions: false,
-            waitForCompletion: false,
-            silentSignIn: true);
-      } else {
-        hasSignedIn = true;
-      }
-      if (hasSignedIn == false) {
-        return;
-      }
       await createBackup(context, silentBackup: true, deleteOldBackups: true);
     } else {
       print("backup already made today");
@@ -416,28 +370,26 @@ Future<void> createBackup(
       await deleteRecentBackups(context, appStateSettings["backupLimit"],
           silentDelete: true);
 
+    GitHubStore? store = getCloudStore();
+    if (store == null) throw "Sync is not set up";
+
     DBFileInfo currentDBFileInfo = await getCurrentDBFileInfo();
 
-    final authHeaders = await googleUser!.authHeaders;
-    final authenticateClient = GoogleAuthClient(authHeaders);
-    final driveApi = drive.DriveApi(authenticateClient);
-
-    var media = new drive.Media(
-        currentDBFileInfo.mediaStream, currentDBFileInfo.dbFileBytes.length);
-
-    var driveFile = new drive.File();
     final timestamp =
-        DateFormat("yyyy-MM-dd-hhmmss").format(DateTime.now().toUtc());
-    // -$timestamp
-    driveFile.name =
-        "db-v$schemaVersionGlobal-${getCurrentDeviceName()}.sqlite";
-    if (clientIDForSync != null)
-      driveFile.name =
+        DateFormat("yyyyMMdd-HHmmss").format(DateTime.now().toUtc());
+    String name = "db-v$schemaVersionGlobal-${getCurrentDeviceName()}.sqlite";
+    String path = "cashew/backups/$timestamp-$name.enc";
+    if (clientIDForSync != null) {
+      name =
           getCurrentDeviceSyncBackupFileName(clientIDForSync: clientIDForSync);
-    driveFile.modifiedTime = DateTime.now().toUtc();
-    driveFile.parents = ["appDataFolder"];
+      path = "cashew/sync/$name.enc";
+    }
 
-    await driveApi.files.create(driveFile, uploadMedia: media);
+    drive.File driveFile = await store.upload(
+      name: name,
+      path: path,
+      bytes: Uint8List.fromList(currentDBFileInfo.dbFileBytes),
+    );
 
     if (clientIDForSync == null)
       openSnackbar(
@@ -460,19 +412,13 @@ Future<void> createBackup(
     if (silentBackup == false || silentBackup == null) {
       loadingIndeterminateKey.currentState?.setVisibility(false);
     }
-    if (e is DetailedApiRequestError && e.status == 401) {
-      await refreshGoogleSignIn();
-    } else if (e is PlatformException) {
-      await refreshGoogleSignIn();
-    } else {
-      openSnackbar(
-        SnackbarMessage(
-            title: e.toString(),
-            icon: appStateSettings["outlinedIcons"]
-                ? Icons.error_outlined
-                : Icons.error_rounded),
-      );
-    }
+    openSnackbar(
+      SnackbarMessage(
+          title: describeCloudError(e),
+          icon: appStateSettings["outlinedIcons"]
+              ? Icons.error_outlined
+              : Icons.error_rounded),
+    );
   }
 }
 
@@ -483,28 +429,22 @@ Future<void> deleteRecentBackups(context, amountToKeep,
       loadingIndeterminateKey.currentState?.setVisibility(true);
     }
 
-    final authHeaders = await googleUser!.authHeaders;
-    final authenticateClient = GoogleAuthClient(authHeaders);
-    final driveApi = drive.DriveApi(authenticateClient);
+    GitHubStore? store = getCloudStore();
+    if (store == null) throw "Sync is not set up";
 
-    drive.FileList fileList = await driveApi.files.list(
-      spaces: 'appDataFolder',
-      $fields: 'files(id, name, modifiedTime, size)',
-    );
-    List<drive.File>? files = fileList.files;
-    if (files == null) {
-      throw "No backups found.";
-    }
+    // Newest first
+    List<drive.File> files = await store.list();
 
     int index = 0;
-    files.forEach((file) {
-      // subtract 1 because we just made a backup
+    for (drive.File file in files) {
+      // subtract 1 because we are about to make a backup
       if (index >= amountToKeep - 1) {
         // only delete excess backups that don't belong to a client sync
-        if (!isSyncBackupFile(file.name)) deleteBackup(driveApi, file.id ?? "");
+        if (!isSyncBackupFile(file.name))
+          await deleteBackup(store, file.id ?? "");
       }
       if (!isSyncBackupFile(file.name)) index++;
-    });
+    }
     if (silentDelete == false || silentDelete == null) {
       loadingIndeterminateKey.currentState?.setVisibility(false);
     }
@@ -514,7 +454,7 @@ Future<void> deleteRecentBackups(context, amountToKeep,
     }
     openSnackbar(
       SnackbarMessage(
-          title: e.toString(),
+          title: describeCloudError(e),
           icon: appStateSettings["outlinedIcons"]
               ? Icons.error_outlined
               : Icons.error_rounded),
@@ -522,11 +462,11 @@ Future<void> deleteRecentBackups(context, amountToKeep,
   }
 }
 
-Future<void> deleteBackup(drive.DriveApi driveApi, String fileId) async {
+Future<void> deleteBackup(GitHubStore store, String fileId) async {
   try {
-    await driveApi.files.delete(fileId);
+    await store.delete(fileId);
   } catch (e) {
-    openSnackbar(SnackbarMessage(title: e.toString()));
+    openSnackbar(SnackbarMessage(title: describeCloudError(e)));
   }
 }
 
@@ -556,22 +496,15 @@ Future<void> chooseBackup(context,
 }
 
 Future<void> loadBackup(
-    BuildContext context, drive.DriveApi driveApi, drive.File file) async {
+    BuildContext context, GitHubStore store, drive.File file) async {
   try {
     openLoadingPopup(context);
 
     await cancelAndPreventSyncOperation();
 
-    List<int> dataStore = [];
-    dynamic response = await driveApi.files
-        .get(file.id ?? "", downloadOptions: drive.DownloadOptions.fullMedia);
-    response.stream.listen(
-      (data) {
-        // print("Data: ${data.length}");
-        dataStore.insertAll(dataStore.length, data);
-      },
-      onDone: () async {
-        await overwriteDefaultDB(Uint8List.fromList(dataStore));
+    Uint8List dataStore = await store.download(file.id ?? "");
+    await (() async {
+        await overwriteDefaultDB(dataStore);
 
         // if this is added, it doesn't restore the database properly on web
         // await database.close();
@@ -603,22 +536,12 @@ Future<void> loadBackup(
           //               includeYear: true,
           //             ))),
         );
-      },
-      onError: (error) {
-        openSnackbar(
-          SnackbarMessage(
-              title: error.toString(),
-              icon: appStateSettings["outlinedIcons"]
-                  ? Icons.error_outlined
-                  : Icons.error_rounded),
-        );
-      },
-    );
+    })();
   } catch (e) {
     popRoute(context);
     openSnackbar(
       SnackbarMessage(
-          title: e.toString(),
+          title: describeCloudError(e),
           icon: appStateSettings["outlinedIcons"]
               ? Icons.error_outlined
               : Icons.error_rounded),
@@ -762,32 +685,19 @@ class GoogleAccountLoginButtonState extends State<GoogleAccountLoginButton> {
   }
 }
 
-Future<(drive.DriveApi? driveApi, List<drive.File>?)> getDriveFiles() async {
+Future<(GitHubStore? store, List<drive.File>?)> getDriveFiles() async {
   try {
-    final authHeaders = await googleUser!.authHeaders;
-    final authenticateClient = GoogleAuthClient(authHeaders);
-    drive.DriveApi driveApi = drive.DriveApi(authenticateClient);
-
-    drive.FileList fileList = await driveApi.files.list(
-        spaces: 'appDataFolder',
-        $fields: 'files(id, name, modifiedTime, size)');
-    return (driveApi, fileList.files);
+    GitHubStore? store = getCloudStore();
+    if (store == null) return (null, null);
+    return (store, await store.list());
   } catch (e) {
-    if (e is DetailedApiRequestError && e.status == 401) {
-      await refreshGoogleSignIn();
-      return await getDriveFiles();
-    } else if (e is PlatformException) {
-      await refreshGoogleSignIn();
-      return await getDriveFiles();
-    } else {
-      openSnackbar(
-        SnackbarMessage(
-            title: e.toString(),
-            icon: appStateSettings["outlinedIcons"]
-                ? Icons.error_outlined
-                : Icons.error_rounded),
-      );
-    }
+    openSnackbar(
+      SnackbarMessage(
+          title: describeCloudError(e),
+          icon: appStateSettings["outlinedIcons"]
+              ? Icons.error_outlined
+              : Icons.error_rounded),
+    );
   }
   return (null, null);
 }
@@ -811,7 +721,7 @@ class BackupManagement extends StatefulWidget {
 class _BackupManagementState extends State<BackupManagement> {
   List<drive.File> filesState = [];
   List<int> deletedIndices = [];
-  late drive.DriveApi driveApiState;
+  late GitHubStore driveApiState;
   UniqueKey dropDownKey = UniqueKey();
   bool isLoading = true;
   bool autoBackups = appStateSettings["autoBackups"];
@@ -821,8 +731,8 @@ class _BackupManagementState extends State<BackupManagement> {
   void initState() {
     super.initState();
     Future.delayed(Duration.zero, () async {
-      (drive.DriveApi?, List<drive.File>?) result = await getDriveFiles();
-      drive.DriveApi? driveApi = result.$1;
+      (GitHubStore?, List<drive.File>?) result = await getDriveFiles();
+      GitHubStore? driveApi = result.$1;
       List<drive.File>? files = result.$2;
       if (files == null || driveApi == null) {
         setState(() {
@@ -1506,14 +1416,15 @@ class LoadingShimmerDriveFiles extends StatelessWidget {
 
 Future<bool> saveDriveFileToDevice({
   required BuildContext boxContext,
-  required drive.DriveApi driveApi,
+  required GitHubStore driveApi,
   required drive.File fileToSave,
 }) async {
-  List<int> dataStore = [];
-  dynamic response = await driveApi.files
-      .get(fileToSave.id!, downloadOptions: drive.DownloadOptions.fullMedia);
-  await for (var data in response.stream) {
-    dataStore.insertAll(dataStore.length, data);
+  List<int> dataStore;
+  try {
+    dataStore = await driveApi.download(fileToSave.id!);
+  } catch (e) {
+    openSnackbar(SnackbarMessage(title: describeCloudError(e)));
+    return false;
   }
   String fileName = "cashew-" +
       ((fileToSave.name ?? "") +
@@ -1533,8 +1444,7 @@ Future<bool> saveDriveFileToDevice({
 }
 
 bool openBackupReminderPopupCheck(BuildContext context) {
-  if ((appStateSettings["currentUserEmail"] == null ||
-          appStateSettings["currentUserEmail"] == "") &&
+  if (!isCloudConnected() &&
       ((appStateSettings["numLogins"] + 1) % 7 == 0) &&
       appStateSettings["canShowBackupReminderPopup"] == true) {
     openPopup(
