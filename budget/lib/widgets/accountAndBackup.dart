@@ -17,7 +17,6 @@ import 'package:budget/widgets/button.dart';
 import 'package:budget/widgets/exportCSV.dart';
 import 'package:budget/widgets/globalSnackbar.dart';
 import 'package:budget/widgets/importDB.dart';
-import 'package:budget/widgets/moreIcons.dart';
 import 'package:budget/widgets/navigationFramework.dart';
 import 'package:budget/widgets/navigationSidebar.dart';
 import 'package:budget/widgets/openBottomSheet.dart';
@@ -1370,12 +1369,11 @@ bool openBackupReminderPopupCheck(BuildContext context) {
       appStateSettings["canShowBackupReminderPopup"] == true) {
     openPopup(
       context,
-      icon: MoreIcons.google_drive,
-      iconScale: 0.9,
+      icon: appStateSettings["outlinedIcons"]
+          ? Icons.cloud_sync_outlined
+          : Icons.cloud_sync_rounded,
       title: "backup-your-data-reminder".tr(),
-      description: "backup-your-data-reminder-description".tr() +
-          " " +
-          "google-drive".tr(),
+      description: "backup-your-data-reminder-description".tr() + " GitHub.",
       onSubmitLabel: "backup".tr().capitalizeFirst,
       onSubmit: () async {
         popRoute(context);

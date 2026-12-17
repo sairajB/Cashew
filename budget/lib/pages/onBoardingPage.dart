@@ -479,7 +479,7 @@ class OnBoardingPageBodyState extends State<OnBoardingPageBody> {
                   padding:
                       const EdgeInsetsDirectional.symmetric(horizontal: 25),
                   child: TextFont(
-                    text: "onboarding-info-3".tr(),
+                    text: "Keep your data backed up and synced across your devices with a private GitHub repo.",
                     textAlign: TextAlign.center,
                     fontSize: 16,
                     maxLines: 5,
