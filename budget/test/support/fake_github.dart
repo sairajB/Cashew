@@ -30,11 +30,25 @@ class FakeGitHub {
   /// test simulate another device writing in the middle of a write.
   Future<void> Function()? beforeCommitCreate;
 
+  /// Called (once per set) right after the branch is moved by a PATCH.
+  Future<void> Function()? afterRefUpdate;
+
+  /// Answer every request with a GitHub rate-limit 403.
+  bool rateLimited = false;
+
+  /// The branch ref answers 404 (access to the repo was revoked).
+  bool refMissing = false;
+
   int commitCount = 0;
   final Map<String, Uint8List> _blobs = {};
   final Map<String, Map<String, String>> _trees = {}; // path -> blob sha
   final Map<String, _Commit> _commits = {};
   String? _head;
+  String? _previousHead;
+
+  /// Moves the branch back to where it was before the last PATCH, like a
+  /// stale force-push from another device.
+  void rollbackHead() => _head = _previousHead;
 
   HttpServer? _server;
   final Random _random = Random(7);
@@ -63,6 +77,7 @@ class FakeGitHub {
       req.response.headers
           .set('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE');
       req.response.headers.set('Content-Type', res.contentType);
+      res.headers.forEach(req.response.headers.set);
       req.response.add(res.body);
       await req.response.close();
     });
@@ -83,7 +98,7 @@ class FakeGitHub {
           request.bodyBytes,
         );
         return http.Response.bytes(res.body, res.status,
-            headers: {'content-type': res.contentType});
+            headers: {'content-type': res.contentType, ...res.headers});
       });
 
   /// Current files on the branch.
@@ -99,6 +114,14 @@ class FakeGitHub {
   Future<_Res> handle(String method, Uri uri, String? auth, String? accept,
       List<int> bodyBytes) async {
     if (method == 'OPTIONS') return _Res(204, '');
+    if (rateLimited) {
+      return _Res.json(403, {
+        'message': 'API rate limit exceeded for user.',
+      }, headers: {
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset': '1999999999',
+      });
+    }
     if (auth != 'Bearer $token') {
       return _Res.json(401, {'message': 'Bad credentials'});
     }
@@ -123,6 +146,7 @@ class FakeGitHub {
           rest[2] == 'heads' &&
           rest[3] == branch) {
         if (method == 'GET') {
+          if (refMissing) return _Res.json(404, {'message': 'Not Found'});
           if (emptyRepo || _head == null) {
             return _Res.json(409, {'message': 'Git Repository is empty.'});
           }
@@ -139,7 +163,13 @@ class FakeGitHub {
               !_commits[sha]!.parents.contains(_head)) {
             return _Res.json(422, {'message': 'Update is not a fast forward'});
           }
+          _previousHead = _head;
           _head = sha;
+          final after = afterRefUpdate;
+          if (after != null) {
+            afterRefUpdate = null;
+            await after();
+          }
           return _Res.json(200, {
             'object': {'sha': sha}
           });
@@ -248,12 +278,40 @@ class FakeGitHub {
 }
 
 class _Res {
-  _Res(this.status, Object body, {this.contentType = 'text/plain'})
+  _Res(this.status, Object body,
+      {this.contentType = 'text/plain', this.headers = const {}})
       : body = body is List<int> ? body : utf8.encode(body.toString());
-  _Res.json(int status, Object json)
+  _Res.json(int status, Object json, {Map<String, String> headers = const {}})
       : this(status, utf8.encode(jsonEncode(json)),
-            contentType: 'application/json');
+            contentType: 'application/json', headers: headers);
   final int status;
   final List<int> body;
   final String contentType;
+  final Map<String, String> headers;
+}
+
+/// Mimics a browser's HTTP cache: GitHub sends `max-age=60` on GET responses,
+/// so a browser answers repeated GETs of the same URL from cache for 60 s.
+class BrowserCacheClient extends http.BaseClient {
+  BrowserCacheClient(this._inner);
+  final http.Client _inner;
+  final Map<String, http.Response> _cache = {};
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final key = '${request.url}|${request.headers['Accept']}';
+    if (request.method == 'GET' && _cache.containsKey(key)) {
+      final r = _cache[key]!;
+      return http.StreamedResponse(Stream.value(r.bodyBytes), r.statusCode,
+          headers: r.headers, request: request);
+    }
+    final response =
+        await http.Response.fromStream(await _inner.send(request));
+    if (request.method == 'GET' && response.statusCode == 200) {
+      _cache[key] = response;
+    }
+    return http.StreamedResponse(
+        Stream.value(response.bodyBytes), response.statusCode,
+        headers: response.headers, request: request);
+  }
 }

@@ -78,4 +78,17 @@ void main() {
         contains('passphrase'));
     expect(describeCloudError(Exception('boom')), contains('boom'));
   });
+
+  test('the same cloud error is reported once until a success', () {
+    markCloudSuccess();
+    final e = GitHubStoreException('network', 'offline');
+    expect(shouldReportCloudError(e), isTrue);
+    expect(shouldReportCloudError(e), isFalse);
+    expect(shouldReportCloudError(GitHubStoreException('network', 'again')),
+        isFalse, reason: 'same user-facing message');
+    expect(shouldReportCloudError(GitHubStoreException('unauthorized', '')),
+        isTrue, reason: 'a different problem is shown');
+    markCloudSuccess();
+    expect(shouldReportCloudError(e), isTrue);
+  });
 }

@@ -256,11 +256,12 @@ Future<bool> signInAndSync(BuildContext context,
   } catch (e) {
     print("Error syncing data after connecting: " + e.toString());
     loadingIndeterminateKey.currentState?.setVisibility(false);
-    openSnackbar(SnackbarMessage(
-        title: describeCloudError(e),
-        icon: appStateSettings["outlinedIcons"]
-            ? Icons.sync_problem_outlined
-            : Icons.sync_problem_rounded));
+    if (shouldReportCloudError(e))
+      openSnackbar(SnackbarMessage(
+          title: describeCloudError(e),
+          icon: appStateSettings["outlinedIcons"]
+              ? Icons.sync_problem_outlined
+              : Icons.sync_problem_rounded));
     return false;
   }
 }
@@ -363,10 +364,6 @@ Future<void> createBackup(
   }
 
   try {
-    if (deleteOldBackups)
-      await deleteRecentBackups(context, appStateSettings["backupLimit"],
-          silentDelete: true);
-
     GitHubStore? store = getCloudStore();
     if (store == null) throw "Sync is not set up";
 
@@ -387,6 +384,13 @@ Future<void> createBackup(
       path: path,
       bytes: Uint8List.fromList(currentDBFileInfo.dbFileBytes),
     );
+    markCloudSuccess();
+
+    // Prune only after the new backup is safely stored. Sync files replace
+    // themselves, so they never need pruning.
+    if (deleteOldBackups && clientIDForSync == null)
+      await deleteRecentBackups(context, appStateSettings["backupLimit"] + 1,
+          silentDelete: true);
 
     if (clientIDForSync == null)
       openSnackbar(
@@ -409,6 +413,8 @@ Future<void> createBackup(
     if (silentBackup == false || silentBackup == null) {
       loadingIndeterminateKey.currentState?.setVisibility(false);
     }
+    // Automatic backups and sync uploads report through their caller, once.
+    if (silentBackup == true) rethrow;
     openSnackbar(
       SnackbarMessage(
           title: describeCloudError(e),
@@ -448,6 +454,11 @@ Future<void> deleteRecentBackups(context, amountToKeep,
   } catch (e) {
     if (silentDelete == false || silentDelete == null) {
       loadingIndeterminateKey.currentState?.setVisibility(false);
+    }
+    // Pruning after a successful backup is not worth an error message.
+    if (silentDelete == true) {
+      print("Could not prune old backups: " + e.toString());
+      return;
     }
     openSnackbar(
       SnackbarMessage(

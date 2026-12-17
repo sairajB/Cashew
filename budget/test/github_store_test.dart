@@ -181,4 +181,88 @@ void main() {
     fake.emptyRepo = true;
     expect(await storeFor(fake).list(), isEmpty);
   });
+
+  group('review fixes', () {
+    test('browser cache on the branch head does not lose files', () async {
+      final cached = GitHubStore(
+          GitHubConfig.parse(
+              repoField: 'me/data', token: 'test-token', passphrase: 'pass')!,
+          client: BrowserCacheClient(fake.client),
+          pbkdf2Iterations: iterations);
+      await cached.verify();
+      await cached.upload(
+          name: 'db.sqlite', path: 'cashew/backups/1-db.sqlite.enc', bytes: bytes('backup'));
+      await cached.upload(
+          name: 'sync-a.sqlite', path: 'cashew/sync/sync-a.sqlite.enc', bytes: bytes('sync'));
+      expect(fake.files.keys,
+          containsAll(['cashew/backups/1-db.sqlite.enc', 'cashew/sync/sync-a.sqlite.enc']));
+    });
+
+    test('two uploads from the same device at once both survive', () async {
+      final store = storeFor(fake);
+      await store.verify();
+      await Future.wait([
+        store.upload(name: 'x', path: 'cashew/backups/x.enc', bytes: bytes('x')),
+        store.upload(name: 'y', path: 'cashew/sync/y.enc', bytes: bytes('y')),
+      ]);
+      expect((await store.list()).map((f) => f.name).toSet(), {'x', 'y'});
+    });
+
+    test('a stale overwrite right after our write is detected and redone',
+        () async {
+      final store = storeFor(fake);
+      await store.verify();
+      fake.afterRefUpdate = () async => fake.rollbackHead();
+      await store.upload(
+          name: 'sync-a.sqlite', path: 'cashew/sync/sync-a.sqlite.enc', bytes: bytes('A'));
+      expect(fake.files.containsKey('cashew/sync/sync-a.sqlite.enc'), isTrue);
+      expect(await store.download('cashew/sync/sync-a.sqlite.enc'), bytes('A'));
+    });
+
+    test('rate limit is reported as rate_limited, not a bad key', () async {
+      final store = storeFor(fake);
+      await store.verify();
+      fake.rateLimited = true;
+      await expectLater(store.list(), storeError('rate_limited'));
+    });
+
+    test('repo with other files is refused and left untouched', () async {
+      fake.emptyRepo = true;
+      await fake.handle(
+          'PUT',
+          Uri.parse('http://x/repos/me/data/contents/notes/todo.md'),
+          'Bearer test-token',
+          null,
+          utf8.encode(jsonEncode(
+              {'message': 'init', 'content': base64Encode(utf8.encode('hi'))})));
+      final before = fake.commitCount;
+      await expectLater(storeFor(fake).verify(), storeError('repo_not_empty'));
+      expect(fake.commitCount, before);
+      expect(fake.files.keys, ['notes/todo.md']);
+    });
+
+    test('a missing branch ref (access revoked) is not_found, not empty',
+        () async {
+      final store = storeFor(fake);
+      await store.verify();
+      fake.refMissing = true;
+      await expectLater(store.list(), storeError('not_found'));
+    });
+  });
+
+  test('a new repo created with a README, LICENSE or .gitignore is accepted',
+      () async {
+    fake.emptyRepo = true;
+    for (final name in ['README.md', 'LICENSE', '.gitignore']) {
+      await fake.handle(
+          'PUT',
+          Uri.parse('http://x/repos/me/data/contents/$name'),
+          'Bearer test-token',
+          null,
+          utf8.encode(jsonEncode(
+              {'message': 'init', 'content': base64Encode(utf8.encode('x'))})));
+    }
+    await storeFor(fake).verify();
+    expect(fake.files.keys, contains('cashew/check.enc'));
+  });
 }

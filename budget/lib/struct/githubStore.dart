@@ -81,6 +81,8 @@ class GitHubStore {
   final http.Client _client;
   final CashewCipher _cipher;
   String? _branch;
+  int _requestCounter = 0;
+  Future<void> _writeLock = Future.value();
 
   static const String manifestPath = 'cashew/manifest.json';
   static const String checkPath = 'cashew/check.enc';
@@ -101,7 +103,16 @@ class GitHubStore {
 
   Future<http.Response> _send(String method, String path,
       {Object? body, bool raw = false}) async {
-    final uri = Uri.parse(path.startsWith('http') ? path : '$_repoUrl$path');
+    Uri uri = Uri.parse(path.startsWith('http') ? path : '$_repoUrl$path');
+    if (method == 'GET') {
+      // GitHub sends max-age=60, so a browser would answer repeated reads of
+      // the branch head from its cache and we would build on stale state.
+      // A unique query parameter makes every read go to GitHub.
+      uri = uri.replace(queryParameters: {
+        ...uri.queryParameters,
+        '_': '${DateTime.now().microsecondsSinceEpoch}${_requestCounter++}',
+      });
+    }
     final request = http.Request(method, uri)..headers.addAll(_headers(raw: raw));
     if (body != null) request.body = jsonEncode(body);
     http.Response response;
@@ -116,6 +127,13 @@ class GitHubStore {
       // dart:io SocketException and friends (not importable on web)
       if (e is GitHubStoreException) rethrow;
       throw GitHubStoreException('network', 'Could not reach GitHub: $e');
+    }
+    if (response.statusCode == 429 ||
+        (response.statusCode == 403 &&
+            (response.headers['x-ratelimit-remaining'] == '0' ||
+                response.body.toLowerCase().contains('rate limit')))) {
+      throw GitHubStoreException('rate_limited',
+          'GitHub is limiting requests for a while (${response.statusCode})');
     }
     if (response.statusCode == 401 || response.statusCode == 403) {
       throw GitHubStoreException('unauthorized',
@@ -147,21 +165,34 @@ class GitHubStore {
   Future<String?> _readHead() async {
     final branch = await _getBranch();
     final r = await _send('GET', '/git/ref/heads/$branch');
-    if (r.statusCode == 409 || r.statusCode == 404) return null;
+    if (r.statusCode == 409) return null; // repo has no commits yet
+    if (r.statusCode == 404) {
+      throw GitHubStoreException('not_found',
+          'Repo ${config.owner}/${config.repo} not found, or the access key cannot see it');
+    }
     return _json(r, 'Reading branch')['object']['sha'] as String;
   }
 
-  /// path -> blob sha of every file at [head].
-  Future<Map<String, String>> _readEntries(String head) async {
+  /// Tree sha and path -> blob sha of every file at [head].
+  Future<(String, Map<String, String>)> _readTree(String head) async {
     final commit = _json(await _send('GET', '/git/commits/$head'), 'Reading commit');
     final treeSha = commit['tree']['sha'] as String;
     final tree = _json(
         await _send('GET', '/git/trees/$treeSha?recursive=1'), 'Reading files');
-    return {
-      for (final e in tree['tree'] as List)
-        if (e['type'] == 'blob') e['path'] as String: e['sha'] as String
-    };
+    if (tree['truncated'] == true) {
+      throw GitHubStoreException('http', 'The repo has too many files to read');
+    }
+    return (
+      treeSha,
+      {
+        for (final e in tree['tree'] as List)
+          if (e['type'] == 'blob') e['path'] as String: e['sha'] as String
+      }
+    );
   }
+
+  Future<Map<String, String>> _readEntries(String head) async =>
+      (await _readTree(head)).$2;
 
   Future<Uint8List> _readBlob(String sha) async {
     final r = await _send('GET', '/git/blobs/$sha', raw: true);
@@ -185,9 +216,9 @@ class GitHubStore {
     final r = await _send('PUT', '/contents/$manifestPath', body: {
       'message': 'Set up Cashew sync',
       'content': base64Encode(utf8.encode(jsonEncode({'files': {}}))),
-      'branch': await _getBranch(),
     });
-    if (r.statusCode == 422) return; // someone else just created it
+    // 422: another device created it first, which is fine if a commit exists
+    if (r.statusCode == 422 && await _readHead() != null) return;
     _json(r, 'Setting up repo');
   }
 
@@ -195,6 +226,19 @@ class GitHubStore {
   /// manifest edit as one parentless commit, retrying if another device
   /// moved the branch meanwhile.
   Future<void> _write(Map<String, Uint8List?> changes,
+      void Function(Map<String, dynamic> files) editManifest,
+      {required String message}) {
+    // One write at a time from this device: two overlapping writes would
+    // each build on the same head and the second would drop the first.
+    final previous = _writeLock;
+    final done = Completer<void>();
+    _writeLock = done.future;
+    return previous
+        .then((_) => _writeNow(changes, editManifest, message: message))
+        .whenComplete(done.complete);
+  }
+
+  Future<void> _writeNow(Map<String, Uint8List?> changes,
       void Function(Map<String, dynamic> files) editManifest,
       {required String message}) async {
     await _bootstrapIfEmpty();
@@ -205,9 +249,10 @@ class GitHubStore {
         await _bootstrapIfEmpty();
         continue;
       }
-      final entries = await _readEntries(head);
+      final (baseTree, entries) = await _readTree(head);
       final manifest = await _readManifest(entries);
       final files = Map<String, dynamic>.from(manifest['files'] as Map);
+      final ourBlobs = <String, String>{};
       editManifest(files);
       manifest['files'] = files;
 
@@ -223,11 +268,13 @@ class GitHubStore {
             });
           }
         } else {
+          final blobSha = await _createBlob(change.value!);
+          ourBlobs[change.key] = blobSha;
           treeEntries.add({
             'path': change.key,
             'mode': '100644',
             'type': 'blob',
-            'sha': await _createBlob(change.value!),
+            'sha': blobSha,
           });
         }
       }
@@ -239,8 +286,6 @@ class GitHubStore {
             Uint8List.fromList(utf8.encode(jsonEncode(manifest)))),
       });
 
-      final baseTree = (_json(await _send('GET', '/git/commits/$head'),
-          'Reading commit')['tree']['sha']) as String;
       final newTree = _json(
           await _send('POST', '/git/trees',
               body: {'base_tree': baseTree, 'tree': treeEntries}),
@@ -257,7 +302,16 @@ class GitHubStore {
           await _send('PATCH', '/git/refs/heads/$branch',
               body: {'sha': commit, 'force': true}),
           'Saving files');
-      return;
+
+      // If another device force-moved the branch right after us, make sure
+      // our change is still there; if not, write it again on top of theirs.
+      final after = await _readHead();
+      if (after == commit || after == null) return;
+      final now = await _readEntries(after);
+      final kept = changes.entries.every((c) => c.value == null
+          ? !now.containsKey(c.key)
+          : now[c.key] == ourBlobs[c.key]);
+      if (kept) return;
     }
     throw GitHubStoreException(
         'conflict', 'Another device kept writing at the same time, try again');
@@ -289,6 +343,14 @@ class GitHubStore {
       }
       throw GitHubStoreException('wrong_passphrase',
           'This passphrase does not match the one this repo was set up with');
+    }
+    // Every write replaces the branch history, so never take over a repo
+    // that holds anything other than Cashew's own files.
+    const starterFiles = {'README.md', 'LICENSE', '.gitignore'};
+    if (entries.keys.any((path) =>
+        !path.startsWith('cashew/') && !starterFiles.contains(path))) {
+      throw GitHubStoreException('repo_not_empty',
+          'That repo already has other files. Use a new, empty private repo.');
     }
     final encrypted =
         await _cipher.encrypt(Uint8List.fromList(utf8.encode(_checkText)));

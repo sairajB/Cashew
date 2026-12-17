@@ -332,7 +332,7 @@ Future<bool> runAllCloudFunctions(BuildContext context,
     runningCloudFunctions = false;
     canSyncData = true;
     if (e is GitHubStoreException) {
-      openSnackbar(SnackbarMessage(
+      if (shouldReportCloudError(e)) openSnackbar(SnackbarMessage(
           title: describeCloudError(e),
           icon: appStateSettings["outlinedIcons"]
               ? Icons.sync_problem_outlined
@@ -472,7 +472,7 @@ class PageNavigationFrameworkState extends State<PageNavigationFramework> {
         // Users can visually see the last time of sync, especially on web where sign-in is not automatic,
         // so it shouldn't be an issue
         if (runningCloudFunctions == false && isCloudConnected()) {
-          createSyncBackup(changeMadeSync: true);
+          createSyncBackupReportingErrors(changeMadeSync: true);
         }
       });
 

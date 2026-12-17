@@ -70,6 +70,10 @@ String describeCloudError(Object e) {
         return 'Wrong passphrase. Use the same passphrase as on your other devices.';
       case 'network':
         return 'Could not reach GitHub. Check your internet connection and try again.';
+      case 'rate_limited':
+        return 'GitHub is limiting how often this device can sync. It will work again in a few minutes.';
+      case 'repo_not_empty':
+        return 'That repo already has other files in it. Create a new, empty private repo for Cashew.';
       case 'conflict':
         return 'Another device was syncing at the same moment. Try again.';
       default:
@@ -78,3 +82,16 @@ String describeCloudError(Object e) {
   }
   return 'Sync failed: $e';
 }
+
+String? _lastReportedCloudError;
+
+/// Automatic syncs run on every change; show a given problem once, not on
+/// every attempt, until a sync succeeds again.
+bool shouldReportCloudError(Object e) {
+  final message = describeCloudError(e);
+  if (message == _lastReportedCloudError) return false;
+  _lastReportedCloudError = message;
+  return true;
+}
+
+void markCloudSuccess() => _lastReportedCloudError = null;

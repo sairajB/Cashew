@@ -10,6 +10,8 @@ import 'package:budget/widgets/accountAndBackup.dart';
 import 'package:budget/widgets/navigationFramework.dart';
 import 'package:budget/widgets/openBottomSheet.dart';
 import 'package:budget/widgets/openPopup.dart';
+import 'package:budget/widgets/openSnackbar.dart';
+import 'package:budget/widgets/globalSnackbar.dart';
 import 'package:budget/widgets/util/debouncer.dart';
 import 'package:budget/widgets/walletEntry.dart';
 // import 'package:drift/web.dart';
@@ -89,7 +91,7 @@ Future<bool> createSyncBackup(
       changeMadeSyncWaitForDebounce == true) {
     print("Running sync debouncer");
     backupDebounce.run(() {
-      createSyncBackup(
+      createSyncBackupReportingErrors(
           changeMadeSync: true, changeMadeSyncWaitForDebounce: false);
     });
   }
@@ -109,11 +111,35 @@ Future<bool> createSyncBackup(
   }
 
   // This device's sync file always has the same path, so uploading replaces it
-  await createBackup(null,
-      silentBackup: true, deleteOldBackups: true, clientIDForSync: clientID);
-  if (changeMadeSync)
-    loadingIndeterminateKey.currentState?.setVisibility(false);
+  try {
+    await createBackup(null,
+        silentBackup: true, deleteOldBackups: true, clientIDForSync: clientID);
+  } finally {
+    if (changeMadeSync)
+      loadingIndeterminateKey.currentState?.setVisibility(false);
+  }
   return true;
+}
+
+/// For uploads started in the background (after each change): show a
+/// problem once instead of failing silently or on every edit.
+Future<bool> createSyncBackupReportingErrors(
+    {bool changeMadeSync = false,
+    bool changeMadeSyncWaitForDebounce = true}) async {
+  try {
+    return await createSyncBackup(
+        changeMadeSync: changeMadeSync,
+        changeMadeSyncWaitForDebounce: changeMadeSyncWaitForDebounce);
+  } catch (e) {
+    print("Background sync upload failed: " + e.toString());
+    if (shouldReportCloudError(e))
+      openSnackbar(SnackbarMessage(
+          title: describeCloudError(e),
+          icon: appStateSettings["outlinedIcons"]
+              ? Icons.sync_problem_outlined
+              : Icons.sync_problem_rounded));
+    return false;
+  }
 }
 
 class SyncLog {
@@ -177,6 +203,17 @@ Future<bool> syncData(BuildContext context) async {
 // load the latest backup and import any newly modified data into the db
 Future<bool> _syncData(BuildContext context) async {
   if (canSyncData == false) return false;
+  try {
+    bool result = await _syncDataUnguarded(context);
+    if (result) markCloudSuccess();
+    return result;
+  } finally {
+    // Whatever happened, the next sync must be allowed to run
+    canSyncData = true;
+  }
+}
+
+Future<bool> _syncDataUnguarded(BuildContext context) async {
   // Syncing data seems to fail on iOS debug mode (at least on iPad).
   // When actually creating the entries, it seems the device disconnects.
   // It works on release though.
