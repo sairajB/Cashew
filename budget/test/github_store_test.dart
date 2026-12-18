@@ -67,7 +67,7 @@ void main() {
     fake.emptyRepo = true;
     await storeFor(fake).verify();
     expect(fake.files.keys,
-        containsAll(['cashew/check.enc', 'cashew/manifest.json']));
+        containsAll(['cashew/check.enc', 'cashew/manifest.enc']));
   });
 
   test('verify with wrong passphrase fails and leaves check.enc alone',
@@ -264,5 +264,81 @@ void main() {
     }
     await storeFor(fake).verify();
     expect(fake.files.keys, contains('cashew/check.enc'));
+  });
+
+  group('second review pass', () {
+    test('the file list is encrypted: no names or dates in plain text',
+        () async {
+      final store = storeFor(fake);
+      await store.verify();
+      await store.upload(
+          name: 'db-v46-Pixel-Phone.sqlite',
+          path: 'cashew/backups/1-db.sqlite.enc',
+          bytes: bytes('x'));
+      for (final entry in fake.files.entries) {
+        expect(utf8.decode(entry.value, allowMalformed: true),
+            isNot(contains('Pixel-Phone')),
+            reason: '${entry.key} leaks the device name');
+      }
+      expect((await store.list()).single.name, 'db-v46-Pixel-Phone.sqlite');
+    });
+
+    test('listing with the wrong passphrase reports wrong_passphrase',
+        () async {
+      await storeFor(fake).verify();
+      await expectLater(
+          storeFor(fake, passphrase: 'other').list(), storeError('wrong_passphrase'));
+    });
+
+    test('a file list written in plain text by an older version still reads',
+        () async {
+      final store = storeFor(fake);
+      await store.verify();
+      await fake.handle(
+          'PUT',
+          Uri.parse('http://x/repos/me/data/contents/cashew/old.enc'),
+          'Bearer test-token',
+          null,
+          utf8.encode(jsonEncode({
+            'message': 'old',
+            'content': base64Encode(utf8.encode('x'))
+          })));
+      await fake.handle(
+          'PUT',
+          Uri.parse('http://x/repos/me/data/contents/cashew/manifest.json'),
+          'Bearer test-token',
+          null,
+          utf8.encode(jsonEncode({
+            'message': 'old',
+            'content': base64Encode(utf8.encode(jsonEncode({
+              'files': {
+                'cashew/old.enc': {
+                  'name': 'old.sqlite',
+                  'modifiedTime': '2026-01-01T00:00:00.000Z',
+                  'size': 1
+                }
+              }
+            })))
+          })));
+      expect((await store.list()).map((f) => f.name), ['old.sqlite']);
+    });
+
+    test('a new repo is not set up without confirming the passphrase',
+        () async {
+      await expectLater(
+          storeFor(fake).verify(allowSetup: false), storeError('new_repo'));
+      expect(fake.commitCount, 0, reason: 'nothing written before confirming');
+      await storeFor(fake).verify(allowSetup: true);
+      await storeFor(fake).verify(allowSetup: false);
+    });
+
+    test('upload keeps the modified time it is given', () async {
+      final store = storeFor(fake);
+      await store.verify();
+      final t = DateTime.utc(2026, 12, 19, 8, 30);
+      await store.upload(
+          name: 's', path: 'cashew/sync/s.enc', bytes: bytes('s'), modifiedTime: t);
+      expect((await store.list()).single.modifiedTime, t);
+    });
   });
 }

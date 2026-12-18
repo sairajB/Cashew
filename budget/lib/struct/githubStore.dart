@@ -84,7 +84,14 @@ class GitHubStore {
   int _requestCounter = 0;
   Future<void> _writeLock = Future.value();
 
-  static const String manifestPath = 'cashew/manifest.json';
+  /// Encrypted list of files with their names, dates and sizes.
+  static const String manifestPath = 'cashew/manifest.enc';
+
+  /// Plain-text list written by the first release; read, then removed.
+  static const String legacyManifestPath = 'cashew/manifest.json';
+
+  /// Placeholder that gives a brand-new repo its first commit.
+  static const String bootstrapPath = 'cashew/README.txt';
   static const String checkPath = 'cashew/check.enc';
   static const String _checkText = 'cashew-check-v1';
   static const int _maxAttempts = 3;
@@ -203,19 +210,36 @@ class GitHubStore {
   }
 
   Future<Map<String, dynamic>> _readManifest(Map<String, String> entries) async {
+    final files = <String, dynamic>{};
+    final legacySha = entries[legacyManifestPath];
+    if (legacySha != null) {
+      final legacy = jsonDecode(utf8.decode(await _readBlob(legacySha)));
+      files.addAll(Map<String, dynamic>.from(legacy['files'] ?? {}));
+    }
     final sha = entries[manifestPath];
-    if (sha == null) return {'files': <String, dynamic>{}};
-    final decoded = jsonDecode(utf8.decode(await _readBlob(sha)));
-    decoded['files'] ??= <String, dynamic>{};
-    return Map<String, dynamic>.from(decoded);
+    if (sha != null) {
+      Uint8List plain;
+      try {
+        plain = await _cipher.decrypt(await _readBlob(sha));
+      } on WrongPassphraseException {
+        throw GitHubStoreException('wrong_passphrase',
+            'This passphrase does not match the one this repo was set up with');
+      } on NotCashewFileException {
+        throw GitHubStoreException('http', 'The file list in the repo is damaged');
+      }
+      files.addAll(Map<String, dynamic>.from(
+          jsonDecode(utf8.decode(plain))['files'] ?? {}));
+    }
+    return {'files': files};
   }
 
   /// A brand-new repo has no commits; the Git Data API needs one.
   Future<void> _bootstrapIfEmpty() async {
     if (await _readHead() != null) return;
-    final r = await _send('PUT', '/contents/$manifestPath', body: {
+    final r = await _send('PUT', '/contents/$bootstrapPath', body: {
       'message': 'Set up Cashew sync',
-      'content': base64Encode(utf8.encode(jsonEncode({'files': {}}))),
+      'content': base64Encode(utf8.encode(
+          'Cashew sync data. Everything in this folder is encrypted.\n')),
     });
     // 422: another device created it first, which is fine if a commit exists
     if (r.statusCode == 422 && await _readHead() != null) return;
@@ -282,9 +306,17 @@ class GitHubStore {
         'path': manifestPath,
         'mode': '100644',
         'type': 'blob',
-        'sha': await _createBlob(
-            Uint8List.fromList(utf8.encode(jsonEncode(manifest)))),
+        'sha': await _createBlob(await _cipher
+            .encrypt(Uint8List.fromList(utf8.encode(jsonEncode(manifest))))),
       });
+      if (entries.containsKey(legacyManifestPath)) {
+        treeEntries.add({
+          'path': legacyManifestPath,
+          'mode': '100644',
+          'type': 'blob',
+          'sha': null,
+        });
+      }
 
       final newTree = _json(
           await _send('POST', '/git/trees',
@@ -326,9 +358,11 @@ class GitHubStore {
 
   /// Checks the repo and access key work, and that the passphrase matches the
   /// one this repo was set up with (setting it up if it is the first device).
-  Future<void> verify() async {
+  ///
+  /// With [allowSetup] false, a repo that was never set up is not touched and
+  /// `new_repo` is thrown, so the caller can confirm the passphrase first.
+  Future<void> verify({bool allowSetup = true}) async {
     await _getBranch();
-    await _bootstrapIfEmpty();
     final head = await _readHead();
     final entries = head == null ? <String, String>{} : await _readEntries(head);
     final checkSha = entries[checkPath];
@@ -352,6 +386,11 @@ class GitHubStore {
       throw GitHubStoreException('repo_not_empty',
           'That repo already has other files. Use a new, empty private repo.');
     }
+    if (!allowSetup) {
+      throw GitHubStoreException(
+          'new_repo', 'This repo has not been set up for Cashew yet');
+    }
+    await _bootstrapIfEmpty();
     final encrypted =
         await _cipher.encrypt(Uint8List.fromList(utf8.encode(_checkText)));
     await _write({checkPath: encrypted}, (_) {}, message: 'Set up Cashew sync');
@@ -381,9 +420,10 @@ class GitHubStore {
     required String name,
     required String path,
     required Uint8List bytes,
+    DateTime? modifiedTime,
   }) async {
     final encrypted = await _cipher.encrypt(bytes);
-    final modified = DateTime.now().toUtc();
+    final modified = (modifiedTime ?? DateTime.now()).toUtc();
     await _write({path: encrypted}, (files) {
       files[path] = {
         'name': name,

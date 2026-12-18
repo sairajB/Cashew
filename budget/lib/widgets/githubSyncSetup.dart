@@ -26,6 +26,11 @@ class _GitHubSyncSetupFormState extends State<GitHubSyncSetupForm> {
   final TextEditingController _repo = TextEditingController();
   final TextEditingController _token = TextEditingController();
   final TextEditingController _passphrase = TextEditingController();
+  final TextEditingController _confirm = TextEditingController();
+
+  /// Set once GitHub says the repo is new: the passphrase is typed twice
+  /// before it becomes the repo's passphrase.
+  bool _needsConfirm = false;
   bool _busy = false;
   bool _showSecrets = false;
   String? _error;
@@ -35,6 +40,7 @@ class _GitHubSyncSetupFormState extends State<GitHubSyncSetupForm> {
     _repo.dispose();
     _token.dispose();
     _passphrase.dispose();
+    _confirm.dispose();
     super.dispose();
   }
 
@@ -49,6 +55,10 @@ class _GitHubSyncSetupFormState extends State<GitHubSyncSetupForm> {
           _error = 'Fill in all three fields. The repo looks like owner/name.');
       return;
     }
+    if (_needsConfirm && _confirm.text != _passphrase.text) {
+      setState(() => _error = "The two passphrases don't match.");
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -56,13 +66,21 @@ class _GitHubSyncSetupFormState extends State<GitHubSyncSetupForm> {
     try {
       await GitHubStore(config,
               client: widget.client, pbkdf2Iterations: widget.pbkdf2Iterations)
-          .verify();
+          .verify(allowSetup: _needsConfirm);
       await saveCloudConfig(config, _repo.text);
       if (!mounted) return;
       setState(() => _busy = false);
       await widget.onConnected();
     } catch (e) {
       if (!mounted) return;
+      if (e is GitHubStoreException && e.code == 'new_repo') {
+        setState(() {
+          _busy = false;
+          _needsConfirm = true;
+          _error = null;
+        });
+        return;
+      }
       setState(() {
         _busy = false;
         _error = describeCloudError(e);
@@ -72,7 +90,7 @@ class _GitHubSyncSetupFormState extends State<GitHubSyncSetupForm> {
 
   InputDecoration _decoration(String label, String helper) => InputDecoration(
         labelText: label,
-        helperText: helper,
+        helperText: helper.isEmpty ? null : helper,
         helperMaxLines: 3,
         border: const OutlineInputBorder(),
       );
@@ -125,6 +143,22 @@ class _GitHubSyncSetupFormState extends State<GitHubSyncSetupForm> {
               decoration: _decoration('Passphrase',
                   "Use the same passphrase on every device. It can't be recovered."),
             ),
+            if (_needsConfirm) ...[
+              const SizedBox(height: 12),
+              Text(
+                'This repo is new, so this passphrase will become its passphrase. Type it again to make sure it has no typo.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey('github-sync-passphrase-confirm'),
+                controller: _confirm,
+                enabled: !_busy,
+                autocorrect: false,
+                obscureText: !_showSecrets,
+                decoration: _decoration('Passphrase again', ''),
+              ),
+            ],
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               controlAffinity: ListTileControlAffinity.leading,

@@ -367,10 +367,12 @@ Future<void> createBackup(
     GitHubStore? store = getCloudStore();
     if (store == null) throw "Sync is not set up";
 
+    // Taken before the snapshot: other devices merge every change made after
+    // this moment, so an edit made while uploading is never skipped.
+    final DateTime snapshotTime = DateTime.now().toUtc();
     DBFileInfo currentDBFileInfo = await getCurrentDBFileInfo();
 
-    final timestamp =
-        DateFormat("yyyyMMdd-HHmmss").format(DateTime.now().toUtc());
+    final timestamp = DateFormat("yyyyMMdd-HHmmss").format(snapshotTime);
     String name = "db-v$schemaVersionGlobal-${getCurrentDeviceName()}.sqlite";
     String path = "cashew/backups/$timestamp-$name.enc";
     if (clientIDForSync != null) {
@@ -383,6 +385,7 @@ Future<void> createBackup(
       name: name,
       path: path,
       bytes: Uint8List.fromList(currentDBFileInfo.dbFileBytes),
+      modifiedTime: snapshotTime,
     );
     markCloudSuccess();
 
