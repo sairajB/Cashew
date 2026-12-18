@@ -28,7 +28,8 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter test test/cashew_cipher_test.dart test/github_store_test.dart test/cloud_sync_config_test.dart test/github_sync_setup_test.dart
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - run: flutter test test/cashew_cipher_test.dart test/github_store_test.dart test/cloud_sync_config_test.dart test/github_sync_setup_test.dart test/import_resync_test.dart
       - run: flutter build web --release --base-href /${{ github.event.repository.name }}/
       - uses: actions/upload-pages-artifact@v3
         with:

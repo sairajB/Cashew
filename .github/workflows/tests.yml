@@ -1,0 +1,28 @@
+name: Tests
+
+# Runs the sync tests on every branch except main (main runs them as part of
+# the Pages deploy). Never publishes anything.
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: budget
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.19.6
+          channel: stable
+          cache: true
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - run: flutter pub get
+      - run: flutter test test/cashew_cipher_test.dart test/github_store_test.dart test/cloud_sync_config_test.dart test/github_sync_setup_test.dart test/import_resync_test.dart

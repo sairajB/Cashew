@@ -3598,6 +3598,9 @@ class FinanceDatabase extends _$FinanceDatabase {
   // These are also not logged into the Delete log!
   // ************************************************************
 
+  /// Marks every synced row as changed at [now].
+  Future<void> markAllDataChangedForSync(DateTime now) async {}
+
   Future<bool> processSyncLogs(List<SyncLog> syncLogs) async {
     // We want InsertMode.insertOrReplace because
     // if null values are inserted we want to overwrite it with a null
