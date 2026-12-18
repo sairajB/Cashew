@@ -36,6 +36,14 @@ Future<bool> initializeSettings() async {
   if (userSettings["databaseJustImported"] == true) {
     isDatabaseImportedOnThisSession = true;
     try {
+      // The imported rows carry the times they were last edited, which are
+      // older than the other devices' last sync: mark them as changed now so
+      // the next sync sends all of them.
+      await database.markAllDataChangedForSync(DateTime.now());
+    } catch (e) {
+      print("Error marking imported data for sync " + e.toString());
+    }
+    try {
       print("Settings were loaded from backup, trying to restore");
       String storedSettings = (await database.getSettings()).settingsJSON;
       await sharedPreferences.setString('userSettings', storedSettings);

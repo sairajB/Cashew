@@ -3599,7 +3599,28 @@ class FinanceDatabase extends _$FinanceDatabase {
   // ************************************************************
 
   /// Marks every synced row as changed at [now].
-  Future<void> markAllDataChangedForSync(DateTime now) async {}
+  ///
+  /// Other devices only pull rows changed after their last sync. Data that
+  /// arrives by importing a backup keeps its old times, so without this the
+  /// other devices would never receive it. Delete logs are left alone, so an
+  /// import never removes anything from another device.
+  Future<void> markAllDataChangedForSync(DateTime now) async {
+    final modified = Value<DateTime?>(now);
+    await batch((batch) {
+      batch.update(wallets, WalletsCompanion(dateTimeModified: modified));
+      batch.update(categories, CategoriesCompanion(dateTimeModified: modified));
+      batch.update(
+          transactions, TransactionsCompanion(dateTimeModified: modified));
+      batch.update(budgets, BudgetsCompanion(dateTimeModified: modified));
+      batch.update(categoryBudgetLimits,
+          CategoryBudgetLimitsCompanion(dateTimeModified: modified));
+      batch.update(associatedTitles,
+          AssociatedTitlesCompanion(dateTimeModified: modified));
+      batch.update(scannerTemplates,
+          ScannerTemplatesCompanion(dateTimeModified: modified));
+      batch.update(objectives, ObjectivesCompanion(dateTimeModified: modified));
+    });
+  }
 
   Future<bool> processSyncLogs(List<SyncLog> syncLogs) async {
     // We want InsertMode.insertOrReplace because
